@@ -31,5 +31,7 @@ export function asId(value: unknown): string {
 
 export function asProgress(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-  return Math.max(0, Math.min(1, value));
+  // Accept both fractions (0..1) and percentages (e.g. 25 or 75).
+  const fraction = value > 1 && value <= 100 ? value / 100 : value;
+  return Math.max(0, Math.min(1, fraction));
 }

@@ -137,8 +137,16 @@ export function applyEvent(state: BoardState, event: BoardEvent): BoardState {
       dock(state, event.agentId, target);
       const agent = agentById(state, event.agentId);
       if (agent) {
-        agent.action = clip(payload.action, 80) || "Moving in";
-        agent.working = false;
+        const node = nodeById(state, target);
+        const action = clip(payload.action, 80);
+        // A bot that arrives with a task, or lands on a node that is already active, is working.
+        if (action || node?.status === "active") {
+          agent.working = true;
+          agent.action = action || clip(node?.title, 80) || "Working";
+        } else {
+          agent.working = false;
+          agent.action = "Moving in";
+        }
       }
     }
   }

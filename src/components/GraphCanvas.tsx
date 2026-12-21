@@ -13,6 +13,23 @@ interface Spark {
   t: number;
 }
 
+
+const STATUS_LABEL: Record<string, string> = {
+  queued: "Queued",
+  active: "Active",
+  handoff: "Handoff",
+  done: "Done",
+  blocked: "Blocked",
+};
+
+/** Label above each bot: live action while working, otherwise where it is and that node's status. */
+export function botPill(working: boolean, action: string, node: GraphNode | undefined): string {
+  if (working) return action || node?.title || "Working";
+  if (!node) return "Standing by";
+  const label = STATUS_LABEL[node.status] ?? node.status;
+  return `${label} · ${node.title}`;
+}
+
 function elapsedLabel(node: GraphNode, nowIso: string): string {
   const end = node.doneAt ?? nowIso;
   const start = node.activeAt ?? node.createdAt;
@@ -255,9 +272,17 @@ export function GraphCanvas({
           const def = AGENTS.find((item) => item.id === agent.id);
           const pose = poses.current.get(agent.id);
           if (!def || !pose) return null;
+          const node = agent.nodeId ? state.nodes.find((item) => item.id === agent.nodeId) : undefined;
+          const pill = botPill(agent.working, agent.action, node);
           return (
             <div key={agent.id} className={`bot ${agent.working ? "working" : ""}`} style={{ left: pose.x, top: pose.y }}>
-              {agent.working ? <div className="action-pill">{agent.action}</div> : null}
+              <div
+                className={`action-pill ${agent.working ? "active" : "idle"}`}
+                style={agent.working ? { borderColor: def.color } : undefined}
+                title={pill}
+              >
+                {pill}
+              </div>
               <BotMark color={def.color} working={agent.working} />
               <div className="bot-name" style={{ color: def.color }}>{def.name}</div>
             </div>

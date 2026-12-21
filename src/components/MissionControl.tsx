@@ -41,15 +41,20 @@ export function MissionControl() {
   const [now, setNow] = useState<number | null>(null);
   const [dev, setDev] = useState(false);
   const [handoff, setHandoff] = useState<{ from: string; to: string; nonce: number } | null>(null);
-  const cursorRef = useRef(cursor);
   const modeRef = useRef(mode);
-  cursorRef.current = cursor;
+  const eventsRef = useRef<BoardEvent[]>(events);
+  const latestIdRef = useRef(0);
+  const inFlightRef = useRef(false);
   modeRef.current = mode;
+  eventsRef.current = events;
+  latestIdRef.current = Math.max(latestIdRef.current, events.at(-1)?.id ?? 0);
 
   const visibleEvents = events;
-  const state = useMemo(() => foldEvents(visibleEvents, cursor), [visibleEvents, cursor]);
+  // In LIVE mode the cursor is always pinned to the newest event.
+  const viewCursor = mode === "live" ? events.length - 1 : cursor;
+  const state = useMemo(() => foldEvents(visibleEvents, viewCursor), [visibleEvents, viewCursor]);
   const stats = useMemo(() => projectStats(state), [state]);
-  const current = cursor >= 0 ? visibleEvents[cursor] : null;
+  const current = viewCursor >= 0 ? visibleEvents[viewCursor] : null;
   const nowIso = mode === "live"
     ? new Date(now ?? Date.parse(current?.ts ?? "2026-12-21T18:24:00.000Z")).toISOString()
     : (current?.ts ?? "2026-12-21T18:24:00.000Z");
@@ -68,7 +73,7 @@ export function MissionControl() {
         if (!response.ok) throw new Error("Could not load events");
         const data = (await response.json()) as { events: BoardEvent[] };
         if (cancelled) return;
-        setEvents(data.events);
+        setEvents((currentEvents) => mergeEvents(currentEvents, data.events));
         setCursor(data.events.length - 1);
         setError(null);
       } catch (err) {
@@ -81,26 +86,42 @@ export function MissionControl() {
     };
   }, []);
 
+  // One stable 2.5s poll for the lifetime of the page. It reads the newest event id from a ref,
+  // so new events never restart the timer, and it keeps fetching during Replay so LIVE is current
+  // the moment it is selected again.
   useEffect(() => {
-    const timer = window.setInterval(async () => {
-      if (modeRef.current !== "live") return;
-      const last = eventsLastId(cursorRef, events);
+    let cancelled = false;
+    async function poll() {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
       try {
+        const last = latestIdRef.current;
         const response = await fetch(`/api/events?after=${last}`, { cache: "no-store" });
-        if (!response.ok) return;
-        const data = (await response.json()) as { events: BoardEvent[] };
-        if (!data.events.length) return;
-        setEvents((currentEvents) => {
-          const seen = new Set(currentEvents.map((event) => event.id));
-          const extra = data.events.filter((event) => !seen.has(event.id));
-          return extra.length ? [...currentEvents, ...extra] : currentEvents;
-        });
+        if (!response.ok || cancelled) return;
+        const data = (await response.json()) as { events: BoardEvent[]; latestId?: number };
+        if (!Array.isArray(data.events) || data.events.length === 0) return;
+        const newest = data.events.at(-1)?.id ?? 0;
+        latestIdRef.current = Math.max(latestIdRef.current, newest, data.latestId ?? 0);
+        setEvents((currentEvents) => mergeEvents(currentEvents, data.events));
       } catch {
         /* live poll retries on the next interval */
+      } finally {
+        inFlightRef.current = false;
       }
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [events]);
+    }
+    const timer = window.setInterval(() => void poll(), 2500);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, []);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -150,7 +171,7 @@ export function MissionControl() {
 
   const selected = state.nodes.find((node) => node.id === selectedId) ?? null;
   const nodeEvents = selected
-    ? visibleEvents.slice(0, cursor + 1).filter((event) => event.nodeId === selected.id || event.payload.toNodeId === selected.id || event.payload.fromNodeId === selected.id)
+    ? visibleEvents.slice(0, viewCursor + 1).filter((event) => event.nodeId === selected.id || event.payload.toNodeId === selected.id || event.payload.fromNodeId === selected.id)
     : [];
 
   function jumpTo(index: number) {
@@ -219,6 +240,42 @@ export function MissionControl() {
       <div className="stage">
         <div className="canvas-column">
           {error ? <div className="banner">{error}</div> : null}
+          <div className="crew-strip" aria-label="5-bot live crew">
+            {AGENTS.map((agent) => {
+              const live = state.agents.find((item) => item.id === agent.id);
+              const node = state.nodes.find((item) => item.id === live?.nodeId);
+              const working = Boolean(live?.working);
+              const action = working
+                ? live?.action || "Working"
+                : node
+                  ? live?.action && live.action !== "Standing by"
+                    ? live.action
+                    : "Standing by"
+                  : "Standing by";
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  className={`crew-card ${working ? "working" : ""} ${node && node.id === selectedId ? "selected" : ""}`}
+                  disabled={!node}
+                  title={node ? `${agent.name}: ${node.title}` : `${agent.name}: standing by`}
+                  onClick={() => {
+                    if (!node) return;
+                    setSelectedId(node.id);
+                    setTab("node");
+                    setDrawer(true);
+                  }}
+                >
+                  <span className="crew-dot" style={{ background: agent.color }} />
+                  <strong className="crew-name" style={{ color: agent.color }}>{agent.name}</strong>
+                  <span className={`crew-badge ${working ? "working" : ""}`}>{working ? "WORKING" : "IDLE"}</span>
+                  <span className="crew-node">{node?.title ?? "Unassigned"}</span>
+                  <span className="crew-action">{action}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="canvas-holder">
           <GraphCanvas
             state={state}
             nowIso={nowIso}
@@ -231,6 +288,7 @@ export function MissionControl() {
               setDrawer(true);
             }}
           />
+          </div>
         </div>
         <aside className={`drawer ${drawer ? "" : "closed"}`}>
           <header>
@@ -248,10 +306,10 @@ export function MissionControl() {
               </div>
               {tab === "feed" ? (
                 <div className="feed">
-                  {visibleEvents.slice(0, cursor + 1).slice().reverse().map((event) => {
+                  {visibleEvents.slice(0, viewCursor + 1).slice().reverse().map((event) => {
                     const index = visibleEvents.findIndex((item) => item.id === event.id);
                     return (
-                      <button key={event.id} className={`event ${index === cursor ? "on" : ""}`} onClick={() => jumpTo(index)}>
+                      <button key={event.id} className={`event ${index === viewCursor ? "on" : ""}`} onClick={() => jumpTo(index)}>
                         <small>#{index + 1} · {event.type}{event.agentId ? ` · ${event.agentId}` : ""}</small>
                         <div>{eventTitle(event)}</div>
                       </button>
@@ -335,7 +393,7 @@ export function MissionControl() {
             type="range"
             min={-1}
             max={Math.max(events.length - 1, 0)}
-            value={cursor}
+            value={viewCursor}
             aria-label="Timeline scrubber"
             onChange={(event) => {
               setMode("replay");
@@ -345,7 +403,7 @@ export function MissionControl() {
           />
         </div>
         <span className="muted" style={{ minWidth: 72, fontVariantNumeric: "tabular-nums" }}>
-          {Math.max(cursor + 1, 0)}/{events.length}
+          {Math.max(viewCursor + 1, 0)}/{events.length}
         </span>
         {(["all", "ballotsight", "claimcheck", "ops"] as Filter[]).map((value) => (
           <button key={value} className={`pill ${filter === value ? "on" : ""}`} onClick={() => setFilter(value)}>
@@ -358,7 +416,9 @@ export function MissionControl() {
   );
 }
 
-function eventsLastId(cursorRef: { current: number }, events: BoardEvent[]): number {
-  void cursorRef;
-  return events.at(-1)?.id ?? 0;
+function mergeEvents(currentEvents: BoardEvent[], incoming: BoardEvent[]): BoardEvent[] {
+  const seen = new Set(currentEvents.map((event) => event.id));
+  const extra = incoming.filter((event) => !seen.has(event.id));
+  if (!extra.length) return currentEvents;
+  return [...currentEvents, ...extra].sort((a, b) => a.id - b.id);
 }
