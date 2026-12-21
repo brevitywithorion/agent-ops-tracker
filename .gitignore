@@ -1,0 +1,36 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# next.js build output
+/.next/
+/out/
+
+# cloudflare
+.wrangler/
+.dev.vars
+.dev.vars.*
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files and secrets
+.env*
+*.key
+.agent-ops-ingest-key
+*ingest-key*
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
