@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GraphCanvas } from "./GraphCanvas";
-import { foldEvents, projectStats } from "@/lib/reduce";
+import { crewWaitSummary, foldEvents, formatElapsed, projectStats } from "@/lib/reduce";
+import { sinceLabel } from "./GraphCanvas";
 import { AGENTS, DEADLINE_ISO, DEADLINE_LABEL, PROJECT_LABEL } from "@/lib/roster";
 import type { BoardEvent, ProjectId } from "@/lib/types";
 
@@ -20,6 +21,10 @@ function formatCountdown(now: number): string {
 
 function eventTitle(event: BoardEvent): string {
   if (event.payload.title) return event.payload.title;
+  if (event.type === "agent_waiting") {
+    const on = event.payload.waitingOn || event.payload.note || "an external trigger";
+    return (event.agentId ?? "bot") + " dormant · waiting on " + on + (event.payload.taskLabel ? " → " + event.payload.taskLabel : "");
+  }
   if (event.payload.action) return event.payload.action;
   if (event.payload.artifactLabel) return event.payload.artifactLabel;
   if (event.payload.note) return event.payload.note;
@@ -202,6 +207,17 @@ export function MissionControl() {
     setCursor(data.events.length - 1);
   }
 
+  // Phones: start with the inspector collapsed so the crew strip and graph are visible.
+  useEffect(() => {
+    if (window.matchMedia("(max-width: 900px)").matches) setDrawer(false);
+  }, []);
+
+  const wait = crewWaitSummary(state);
+  const crewWaitElapsed = wait.since && nowIso ? (() => {
+    const ms = Date.parse(nowIso) - Date.parse(wait.since);
+    return Number.isNaN(ms) ? null : formatElapsed(ms);
+  })() : null;
+
   const milestones = events
     .map((event, index) => ({ event, index }))
     .filter(({ event }) => event.type === "milestone" || event.type === "node_status" && event.payload.status === "done");
@@ -240,11 +256,22 @@ export function MissionControl() {
       <div className="stage">
         <div className="canvas-column">
           {error ? <div className="banner">{error}</div> : null}
+          {wait.banner ? (
+            <div className="crew-banner" role="status" aria-live="polite">
+              <span className="wait-dot" aria-hidden />
+              <span className="crew-banner-text">{wait.banner}</span>
+              {crewWaitElapsed ? (
+                <span className="crew-banner-timer">{mode === "replay" ? "waited " : ""}{crewWaitElapsed}{mode === "replay" ? " by this point in the replay" : " elapsed"}</span>
+              ) : null}
+            </div>
+          ) : null}
           <div className="crew-strip" aria-label="5-bot live crew">
             {AGENTS.map((agent) => {
               const live = state.agents.find((item) => item.id === agent.id);
               const node = state.nodes.find((item) => item.id === live?.nodeId);
-              const working = Boolean(live?.working);
+              const waiting = live?.state === "waiting";
+              const working = Boolean(live?.working) && !waiting;
+              const waitElapsed = waiting ? sinceLabel(live?.stateSince ?? null, nowIso) : null;
               const action = working
                 ? live?.action || "Working"
                 : node
@@ -256,9 +283,9 @@ export function MissionControl() {
                 <button
                   key={agent.id}
                   type="button"
-                  className={`crew-card ${working ? "working" : ""} ${node && node.id === selectedId ? "selected" : ""}`}
+                  className={`crew-card ${working ? "working" : ""} ${waiting ? "waiting" : ""} ${node && node.id === selectedId ? "selected" : ""}`}
                   disabled={!node}
-                  title={node ? `${agent.name}: ${node.title}` : `${agent.name}: standing by`}
+                  title={waiting && live ? agent.name + ": dormant, waiting on " + (live.waitingOn || "an external trigger") + (live.taskLabel ? ". Next: " + live.taskLabel : "") : node ? agent.name + ": " + node.title : agent.name + ": standing by"}
                   onClick={() => {
                     if (!node) return;
                     setSelectedId(node.id);
@@ -268,9 +295,21 @@ export function MissionControl() {
                 >
                   <span className="crew-dot" style={{ background: agent.color }} />
                   <strong className="crew-name" style={{ color: agent.color }}>{agent.name}</strong>
-                  <span className={`crew-badge ${working ? "working" : ""}`}>{working ? "WORKING" : "IDLE"}</span>
+                  <span className={`crew-badge ${waiting ? "waiting" : working ? "working" : ""}`}>{waiting ? "DORMANT · WAITING" : working ? "WORKING" : live?.state === "blocked" ? "BLOCKED" : "IDLE"}</span>
                   <span className="crew-node">{node?.title ?? "Unassigned"}</span>
-                  <span className="crew-action">{action}</span>
+                  {waiting && live ? (
+                    <>
+                      <span className="crew-wait">Waiting on {live.waitingOn || "an external trigger"}</span>
+                      {live.taskLabel ? <span className="crew-next">Next: {live.taskLabel}</span> : null}
+                      <span className="crew-timer" title={live.stateSince ? "Waiting since " + new Date(live.stateSince).toLocaleString() : undefined}>
+                        <span className="wait-dot" aria-hidden />
+                        {mode === "replay" ? "Waited " : "Waiting "}{waitElapsed ?? "—"}
+                        {mode === "replay" ? " by this point" : ""}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="crew-action">{action}</span>
+                  )}
                 </button>
               );
             })}
@@ -282,6 +321,7 @@ export function MissionControl() {
             selectedId={selectedId}
             filter={filter}
             handoff={handoff}
+            mode={mode}
             onSelect={(id) => {
               setSelectedId(id);
               setTab("node");
@@ -361,7 +401,15 @@ export function MissionControl() {
                         <strong style={{ color: agent.color }}>{agent.name}</strong>
                         <div className="muted">{agent.role} · {agent.title}</div>
                         <div>{node?.title ?? "Unassigned"}</div>
-                        <div className="muted">{live?.action ?? "Standing by"} · {live?.completed ?? 0} done</div>
+                        {live?.state === "waiting" ? (
+                          <div className="roster-wait">
+                            Dormant · Waiting on {live.waitingOn || "an external trigger"}
+                            {live.taskLabel ? <><br />Next: {live.taskLabel}</> : null}
+                            <br />{mode === "replay" ? "Waited " : "Waiting "}{sinceLabel(live.stateSince, nowIso) ?? "—"}{live.stateSince ? " · since " + new Date(live.stateSince).toLocaleString() : ""}
+                          </div>
+                        ) : (
+                          <div className="muted">{live?.action ?? "Standing by"} · {live?.completed ?? 0} done</div>
+                        )}
                       </div>
                     );
                   })}
@@ -370,6 +418,11 @@ export function MissionControl() {
             </>
           ) : null}
         </aside>
+        {!drawer ? (
+          <button type="button" className="drawer-fab" onClick={() => setDrawer(true)} aria-label="Open inspector">
+            ‹ Inspector
+          </button>
+        ) : null}
       </div>
 
       <footer className="player">

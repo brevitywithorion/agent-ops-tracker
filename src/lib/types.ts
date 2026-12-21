@@ -1,5 +1,7 @@
 export type ProjectId = "ops" | "ballotsight" | "claimcheck";
-export type NodeStatus = "queued" | "active" | "handoff" | "done" | "blocked";
+export type NodeStatus = "queued" | "active" | "handoff" | "done" | "blocked" | "waiting";
+/** Derived per-bot state. waiting is shown as "Dormant · Waiting". */
+export type AgentState = "idle" | "working" | "waiting" | "blocked" | "done";
 export type EventType =
   | "node_created"
   | "agent_moved"
@@ -7,10 +9,11 @@ export type EventType =
   | "handoff"
   | "node_status"
   | "artifact_added"
-  | "milestone";
+  | "milestone"
+  | "agent_waiting";
 
 export const PROJECTS: ProjectId[] = ["ops", "ballotsight", "claimcheck"];
-export const STATUSES: NodeStatus[] = ["queued", "active", "handoff", "done", "blocked"];
+export const STATUSES: NodeStatus[] = ["queued", "active", "handoff", "done", "blocked", "waiting"];
 export const EVENT_TYPES: EventType[] = [
   "node_created",
   "agent_moved",
@@ -19,6 +22,7 @@ export const EVENT_TYPES: EventType[] = [
   "node_status",
   "artifact_added",
   "milestone",
+  "agent_waiting",
 ];
 
 export interface AgentDef {
@@ -66,6 +70,16 @@ export interface AgentLive {
   action: string;
   working: boolean;
   completed: number;
+  /** idle | working | waiting (dormant) | blocked | done. Derived from the event log. */
+  state: AgentState;
+  /** What a dormant bot is waiting on, e.g. "Nebius API key". Null unless state is waiting. */
+  waitingOn: string | null;
+  /** What the bot will do once the wait ends. */
+  taskLabel: string | null;
+  /** Optional context for the wait, e.g. "Gmail watcher armed". */
+  note: string | null;
+  /** ISO timestamp of the event that put the bot into its current state. */
+  stateSince: string | null;
 }
 
 export interface EventPayload {
@@ -89,6 +103,8 @@ export interface EventPayload {
   artifactDetail?: string;
   metrics?: Record<string, string | number>;
   demo?: boolean;
+  waitingOn?: string;
+  taskLabel?: string;
 }
 
 export interface BoardEvent {
@@ -143,6 +159,8 @@ export interface IngestInput {
   artifactDetail?: unknown;
   metrics?: unknown;
   demo?: unknown;
+  waitingOn?: unknown;
+  taskLabel?: unknown;
   payload?: unknown;
   node?: unknown;
   edge?: unknown;

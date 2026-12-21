@@ -5,6 +5,7 @@ import {
   PROJECTS,
   STATUSES,
   type AgentLive,
+  type AgentState,
   type BoardEvent,
   type BoardState,
   type EventPayload,
@@ -23,6 +24,11 @@ export function emptyAgents(): AgentLive[] {
     action: "Standing by",
     working: false,
     completed: 0,
+    state: "idle",
+    waitingOn: null,
+    taskLabel: null,
+    note: null,
+    stateSince: null,
   }));
 }
 
@@ -57,6 +63,20 @@ function ensureEdge(state: BoardState, from: string, to: string, label: string) 
   if (state.edges.some((edge) => edge.id === id)) return;
   const edge: GraphEdge = { id, from, to, label };
   state.edges.push(edge);
+}
+
+/**
+ * Move a bot into a new derived state. stateSince only advances when the state itself changes,
+ * so repeated "still waiting" updates keep the original wait start.
+ */
+function setAgentState(agent: AgentLive, next: AgentState, ts: string) {
+  if (agent.state !== next || !agent.stateSince) agent.stateSince = ts;
+  agent.state = next;
+  if (next !== "waiting") {
+    agent.waitingOn = null;
+    agent.note = null;
+    if (next !== "idle") agent.taskLabel = null;
+  }
 }
 
 function detach(state: BoardState, agentId: string) {
@@ -143,9 +163,11 @@ export function applyEvent(state: BoardState, event: BoardEvent): BoardState {
         if (action || node?.status === "active") {
           agent.working = true;
           agent.action = action || clip(node?.title, 80) || "Working";
+          setAgentState(agent, "working", event.ts);
         } else {
           agent.working = false;
           agent.action = "Moving in";
+          setAgentState(agent, "idle", event.ts);
         }
       }
     }
@@ -167,6 +189,26 @@ export function applyEvent(state: BoardState, event: BoardEvent): BoardState {
     if (agent) {
       agent.working = true;
       agent.action = clip(payload.action, 80) || "Working";
+      setAgentState(agent, "working", event.ts);
+    }
+  }
+
+  if (event.type === "agent_waiting" && event.agentId && AGENT_IDS.has(event.agentId)) {
+    const target = nodeId || asId(payload.toNodeId) || "";
+    if (target) {
+      ensureNode(state, event, target, clip(payload.title) || target);
+      dock(state, event.agentId, target);
+    }
+    const agent = agentById(state, event.agentId);
+    if (agent) {
+      const waitingOn = clip(payload.waitingOn, 120) || clip(payload.note, 120) || "an external trigger";
+      const taskLabel = clip(payload.taskLabel, 160) || clip(payload.action, 160) || null;
+      setAgentState(agent, "waiting", event.ts);
+      agent.working = false;
+      agent.waitingOn = waitingOn;
+      agent.taskLabel = taskLabel;
+      agent.note = payload.waitingOn ? clip(payload.note, 160) || null : null;
+      agent.action = taskLabel ? "Waiting on " + waitingOn + " → " + taskLabel : "Waiting on " + waitingOn;
     }
   }
 
@@ -187,6 +229,7 @@ export function applyEvent(state: BoardState, event: BoardEvent): BoardState {
       if (agent) {
         agent.working = true;
         agent.action = clip(payload.action, 80) || "Receiving handoff";
+        setAgentState(agent, "working", event.ts);
       }
     }
     if (fromAgent && AGENT_IDS.has(fromAgent)) {
@@ -195,6 +238,7 @@ export function applyEvent(state: BoardState, event: BoardEvent): BoardState {
         agent.working = false;
         agent.action = clip(payload.note, 80) || "Handed off";
         agent.completed += 1;
+        setAgentState(agent, "idle", event.ts);
       }
     }
   }
@@ -216,13 +260,17 @@ export function applyEvent(state: BoardState, event: BoardEvent): BoardState {
             agent.working = false;
             agent.completed += 1;
             agent.action = "Complete";
+            setAgentState(agent, "done", event.ts);
           }
         }
       } else if (payload.status === "blocked") {
         node.progress = progress ?? node.progress;
         for (const agentId of node.agentIds) {
           const agent = agentById(state, agentId);
-          if (agent) agent.working = false;
+          if (agent) {
+            agent.working = false;
+            setAgentState(agent, "blocked", event.ts);
+          }
         }
       } else if (progress !== undefined) {
         node.progress = progress;
@@ -305,6 +353,8 @@ export function normalizePayload(raw: EventPayload): EventPayload {
     artifactDetail: clipMultiline(raw.artifactDetail) || undefined,
     metrics: Object.keys(metrics).length ? metrics : undefined,
     demo: raw.demo === true ? true : undefined,
+    waitingOn: clip(raw.waitingOn, 120) || undefined,
+    taskLabel: clip(raw.taskLabel, 160) || undefined,
   };
 }
 
@@ -314,4 +364,60 @@ export function parseEventType(value: unknown): EventType | null {
 
 export function parseProject(value: unknown): ProjectId | null {
   return isProject(value) ? value : null;
+}
+
+export interface CrewWaitSummary {
+  /** True when every bot on the roster is dormant/waiting. */
+  allWaiting: boolean;
+  waitingCount: number;
+  total: number;
+  /** Shared blocker when all waiting bots wait on the same thing. */
+  waitingOn: string | null;
+  /** Shared wait note (e.g. "Gmail watcher armed") when all waiting bots carry the same one. */
+  note: string | null;
+  /** Earliest wait start among waiting bots. */
+  since: string | null;
+  /** Banner text, or null when no bot is waiting. Derived purely from reducer state. */
+  banner: string | null;
+}
+
+function shared(values: (string | null)[]): string | null {
+  const set = new Set(values.map((v) => (v ?? "").trim()));
+  if (set.size !== 1) return null;
+  const only = [...set][0];
+  return only || null;
+}
+
+/** Summarize dormant/waiting bots for the crew banner. Returns banner null if nobody waits. */
+export function crewWaitSummary(state: BoardState): CrewWaitSummary {
+  const total = state.agents.length;
+  const waiting = state.agents.filter((agent) => agent.state === "waiting");
+  const waitingCount = waiting.length;
+  const allWaiting = total > 0 && waitingCount === total;
+  const waitingOn = waitingCount ? shared(waiting.map((agent) => agent.waitingOn)) : null;
+  const note = waitingCount ? shared(waiting.map((agent) => agent.note)) : null;
+  const since = waiting
+    .map((agent) => agent.stateSince)
+    .filter((ts): ts is string => Boolean(ts))
+    .sort()[0] ?? null;
+  let banner: string | null = null;
+  if (waitingCount > 0) {
+    const subject = allWaiting ? "Crew dormant" : waitingCount + " of " + total + " bots dormant";
+    const blocker = waitingOn ? "waiting on " + waitingOn : "waiting on external triggers";
+    banner = subject + " — " + blocker + (note ? " (" + note + ")" : "");
+  }
+  return { allWaiting, waitingCount, total, waitingOn, note, since, banner };
+}
+
+/** Compact duration for wait timers: "45s", "2m 05s", "1h 04m", "2d 3h". */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (days > 0) return days + "d " + hours + "h";
+  if (hours > 0) return hours + "h " + String(mins).padStart(2, "0") + "m";
+  if (mins > 0) return mins + "m " + String(secs).padStart(2, "0") + "s";
+  return secs + "s";
 }

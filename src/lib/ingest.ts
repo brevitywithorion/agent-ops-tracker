@@ -32,7 +32,7 @@ export function normalizeIngest(input: IngestInput): { ok: true; event: Normaliz
   const merged: Record<string, unknown> = { ...nested, ...input, ...node };
 
   const type = parseEventType(merged.type);
-  if (!type) return { ok: false, error: "type must be one of node_created, agent_moved, agent_working, handoff, node_status, artifact_added, milestone" };
+  if (!type) return { ok: false, error: "type must be one of node_created, agent_moved, agent_working, agent_waiting, handoff, node_status, artifact_added, milestone" };
 
   const project = parseProject(merged.project) ?? parseProject(node.project);
   const nodeId = asId(merged.nodeId) || asId(merged.id) || asId(node.id) || null;
@@ -60,12 +60,17 @@ export function normalizeIngest(input: IngestInput): { ok: true; event: Normaliz
     artifactDetail: (merged.artifactDetail as string) ?? (artifact.detail as string),
     metrics: (merged.metrics as EventPayload["metrics"]) ?? undefined,
     demo: merged.demo === true,
+    waitingOn: merged.waitingOn as string,
+    taskLabel: merged.taskLabel as string,
   });
 
   if (type === "node_created" && !nodeId) return { ok: false, error: "node_created needs nodeId" };
   if (type === "node_created" && !payload.title) return { ok: false, error: "node_created needs title" };
-  if ((type === "agent_moved" || type === "agent_working") && !agentId) {
+  if ((type === "agent_moved" || type === "agent_working" || type === "agent_waiting") && !agentId) {
     return { ok: false, error: `${type} needs a known agentId` };
+  }
+  if (type === "agent_waiting" && !payload.waitingOn && !payload.note) {
+    return { ok: false, error: "agent_waiting needs waitingOn (what the bot is waiting on)" };
   }
   if (type === "agent_moved" && !nodeId && !payload.toNodeId) {
     return { ok: false, error: "agent_moved needs nodeId" };

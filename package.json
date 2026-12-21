@@ -9,7 +9,9 @@
     "preview": "npm run build && wrangler dev",
     "deploy": "npm run build && wrangler deploy",
     "db:migrate": "wrangler d1 execute agent-ops-tracker-db --remote --file migrations/0001_init.sql",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "esbuild tests/reduce-waiting.test.ts --bundle --platform=node --format=esm --outfile=.test-out/reduce-waiting.test.mjs --log-level=warning && node --test .test-out/reduce-waiting.test.mjs",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.worker.json"
   },
   "dependencies": {
     "next": "15.5.31",

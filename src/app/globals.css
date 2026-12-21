@@ -508,3 +508,242 @@ button, input { font: inherit; }
   .stage { position: relative; }
   .progress-row { width: 100%; }
 }
+
+/* ---- Dormant / waiting state ---- */
+.wait-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 99px;
+  background: #e8b45a;
+  box-shadow: 0 0 8px rgba(232, 180, 90, 0.8);
+  vertical-align: 1px;
+  animation: wait-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes wait-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.crew-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #4a3d22;
+  background: linear-gradient(90deg, rgba(120, 92, 40, 0.32), rgba(40, 48, 66, 0.5));
+  color: #f6e3bb;
+  font-size: 12.5px;
+}
+
+.crew-banner .wait-dot { margin-right: 0; }
+.crew-banner-text { font-weight: 650; }
+.crew-banner-timer {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: #e8c98a;
+  font-family: var(--font-plex), monospace;
+  font-size: 12px;
+}
+
+.crew-card.waiting {
+  border-color: #6b5730;
+  background: linear-gradient(180deg, #1a1a1c, #14161c);
+  box-shadow: inset 0 0 0 1px rgba(232, 180, 90, 0.08), 0 0 14px rgba(196, 160, 96, 0.12);
+}
+
+.crew-badge.waiting {
+  color: #f6d79a;
+  border-color: #7a6234;
+  background: rgba(232, 180, 90, 0.14);
+  white-space: nowrap;
+}
+
+.crew-wait {
+  grid-area: wait;
+  font-size: 11px;
+  font-weight: 650;
+  color: #f3dcae;
+  line-height: 1.3;
+}
+
+.crew-next {
+  grid-area: next;
+  font-size: 10.5px;
+  color: #c7d2e3;
+  line-height: 1.3;
+}
+
+.crew-timer {
+  grid-area: timer;
+  font-size: 10.5px;
+  color: #e8c98a;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-plex), monospace;
+  white-space: nowrap;
+}
+
+.crew-card.waiting {
+  grid-template-areas:
+    "dot name badge"
+    "node node node"
+    "wait wait wait"
+    "next next next"
+    "timer timer timer";
+}
+
+.crew-card.waiting .crew-node { color: #9fb0c8; }
+
+.roster-wait { color: #f3dcae; font-size: 12px; line-height: 1.4; margin-top: 2px; }
+
+.status.waiting { background: #3a3018; color: #f6d79a; }
+
+.node:has(.status.waiting) {
+  border-color: #6b5730;
+  border-style: dashed;
+  box-shadow: 0 0 18px rgba(196, 160, 96, 0.14), 0 10px 30px rgba(0,0,0,0.25);
+}
+
+.bot.waiting .bot-body {
+  filter: drop-shadow(0 0 7px rgba(214, 172, 96, 0.55)) drop-shadow(0 6px 8px rgba(0,0,0,0.35));
+  opacity: 0.95;
+}
+
+.action-pill.waiting {
+  background: #1d1b17;
+  border-color: #8a6d38;
+  color: #f6e3bb;
+  font-weight: 600;
+  max-width: 280px;
+  box-shadow: 0 0 12px rgba(214, 172, 96, 0.28), 0 4px 14px rgba(0,0,0,0.45);
+}
+
+.action-pill .wait-dot { width: 6px; height: 6px; margin-right: 4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .wait-dot { animation: none; }
+}
+
+/* ---- Mobile layout (<= 900px) ---- */
+.drawer-fab { display: none; }
+
+.canvas-wrap { touch-action: none; }
+
+@media (max-width: 900px) {
+  html, body { overflow-x: hidden; }
+
+  .header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "brand countdown"
+      "meters meters";
+    gap: 8px 10px;
+    padding: 8px 12px;
+    align-items: center;
+  }
+  .brand { grid-area: brand; min-width: 0; }
+  .brand h1 { font-size: 16px; line-height: 1.2; }
+  .brand p { font-size: 11px; }
+  .countdown { grid-area: countdown; min-width: 0; }
+  .countdown strong { font-size: 14px; }
+  .countdown small { font-size: 10px; white-space: nowrap; }
+  .progress-row { grid-area: meters; width: auto; gap: 10px; }
+  .meter { min-width: 0; }
+
+  .crew-banner { padding: 6px 10px; font-size: 12px; }
+  .crew-banner-timer { margin-left: 0; width: 100%; padding-left: 14px; font-size: 11px; }
+
+  /* All five bots visible at once: two columns, the fifth card spans the row. */
+  .crew-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow-x: visible;
+    gap: 6px;
+    padding: 6px;
+  }
+  .crew-card { padding: 5px 7px; }
+  .crew-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .crew-node, .crew-action { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.3; }
+  .crew-badge { font-size: 8.5px; padding: 1px 5px; }
+
+  .canvas-holder { min-height: 220px; }
+
+  /* Inspector becomes an overlay drawer that is fully hidden when collapsed. */
+  .stage { position: relative; }
+  .drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 8;
+    width: min(340px, 92vw);
+    box-shadow: -12px 0 30px rgba(0, 0, 0, 0.45);
+  }
+  .drawer.closed {
+    width: 0;
+    border-left: 0;
+    overflow: hidden;
+    box-shadow: none;
+  }
+  .drawer-fab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    z-index: 7;
+    border: 1px solid #3d5274;
+    background: rgba(13, 20, 32, 0.94);
+    color: var(--text);
+    border-radius: 99px;
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    cursor: pointer;
+  }
+  .hint { display: none; }
+
+  /* Replay bar wraps so every control and the scrubber are reachable without sideways scrolling. */
+  .player {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
+    overflow-x: visible;
+  }
+  .player button { padding: 5px 9px; font-size: 12.5px; }
+  .scrub { flex: 1 1 100%; order: 10; height: 26px; min-width: 0; }
+  .player .muted { order: 11; }
+  .player .pill { font-size: 12px; }
+}
+
+@media (max-width: 420px) {
+  .brand h1 { font-size: 15px; }
+}
+
+/* Keep the stage from spilling over the replay bar when space is tight. */
+.stage { overflow: hidden; }
+
+@media (max-width: 900px) {
+  .canvas-holder { min-height: 150px; }
+  .crew-card.waiting .crew-node { display: none; }
+  .player { padding: 5px 8px; row-gap: 4px; }
+  .player button { padding: 4px 9px; }
+}
+
+/* Short phones: crew becomes a swipeable strip of readable cards so the graph keeps room. */
+@media (max-width: 900px) and (max-height: 760px) {
+  .crew-strip {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+  .crew-card { flex: 0 0 68%; scroll-snap-align: start; }
+  .crew-card:last-child:nth-child(odd) { grid-column: auto; }
+}

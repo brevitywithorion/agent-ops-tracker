@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BotMark } from "./BotMark";
 import { edgePath, layoutNodes, NODE_H, NODE_W } from "@/lib/layout";
 import { AGENTS, PROJECT_LABEL } from "@/lib/roster";
-import type { BoardState, GraphNode } from "@/lib/types";
+import { formatElapsed } from "@/lib/reduce";
+import type { AgentLive, BoardState, GraphNode } from "@/lib/types";
 
 interface Spark {
   id: number;
@@ -20,6 +21,7 @@ const STATUS_LABEL: Record<string, string> = {
   handoff: "Handoff",
   done: "Done",
   blocked: "Blocked",
+  waiting: "Waiting",
 };
 
 /** Label above each bot: live action while working, otherwise where it is and that node's status. */
@@ -28,6 +30,20 @@ export function botPill(working: boolean, action: string, node: GraphNode | unde
   if (!node) return "Standing by";
   const label = STATUS_LABEL[node.status] ?? node.status;
   return `${label} · ${node.title}`;
+}
+
+/** Pill for a dormant bot: "Dormant · Waiting on Nebius API key · 2m 05s". */
+export function waitingPill(agent: Pick<AgentLive, "waitingOn">, elapsed: string | null): string {
+  return "Dormant · Waiting on " + (agent.waitingOn || "an external trigger") + (elapsed ? " · " + elapsed : "");
+}
+
+/** Elapsed since an ISO start, measured against nowIso (wall clock in Live, replay position in Replay). */
+export function sinceLabel(since: string | null, nowIso: string): string | null {
+  if (!since) return null;
+  const start = Date.parse(since);
+  const end = Date.parse(nowIso);
+  if (Number.isNaN(start) || Number.isNaN(end)) return null;
+  return formatElapsed(end - start);
 }
 
 function elapsedLabel(node: GraphNode, nowIso: string): string {
@@ -68,6 +84,7 @@ export function GraphCanvas({
   selectedId,
   filter,
   handoff,
+  mode = "live",
   onSelect,
 }: {
   state: BoardState;
@@ -75,6 +92,8 @@ export function GraphCanvas({
   selectedId: string | null;
   filter: "all" | "ops" | "ballotsight" | "claimcheck";
   handoff: { from: string; to: string; nonce: number } | null;
+  /** Live: timers tick with the wall clock. Replay: timers are measured at the scrubbed event. */
+  mode?: "live" | "replay";
   onSelect: (id: string) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -82,6 +101,10 @@ export function GraphCanvas({
   const viewRef = useRef(view);
   viewRef.current = view;
   const fitted = useRef(false);
+  const interacted = useRef(false);
+  const focusKey = useRef<string | null>(null);
+  const focusAgents = useRef(state.agents);
+  focusAgents.current = state.agents;
   const drag = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
   const known = useRef(new Set<string>());
   const [spawned, setSpawned] = useState<Set<string>>(new Set());
@@ -122,8 +145,10 @@ export function GraphCanvas({
         const point = nodeId ? layout.positions.get(nodeId) : null;
         const mates = state.agents.filter((other) => other.nodeId === nodeId);
         const index = Math.max(0, mates.findIndex((other) => other.id === agent.id));
+        // Dormant bots carry wide "Dormant · Waiting on …" pills; spread them so the pills don't overlap.
+        const spacing = mates.length > 1 && mates.every((other) => other.state === "waiting") ? 62 : 48;
         const target = point
-          ? { x: point.x + 42 + index * 48, y: point.y + 8 }
+          ? { x: point.x + 42 + index * spacing, y: point.y + 8 }
           : { x: 120 + index * 64, y: 36 };
         const pose = poses.current.get(agent.id) ?? { ...target };
         pose.x += (target.x - pose.x) * 0.12;
@@ -150,19 +175,39 @@ export function GraphCanvas({
     if (!el) return;
     const fit = () => {
       const k = Math.min(1.05, Math.max(0.42, Math.min((el.clientWidth - 20) / layout.width, (el.clientHeight - 16) / layout.height)));
-      const x = Math.max(8, (el.clientWidth - layout.width * k) / 2);
-      const y = Math.max(4, (el.clientHeight - layout.height * k) / 2);
+      let x = Math.max(8, (el.clientWidth - layout.width * k) / 2);
+      let y = Math.max(4, (el.clientHeight - layout.height * k) / 2);
+      // Small screens can't fit the whole graph at a readable zoom: center on the node where dormant bots wait.
+      const waitingNodes = [...new Set(focusAgents.current.filter((a) => a.state === "waiting" && a.nodeId).map((a) => a.nodeId as string))];
+      if (waitingNodes.length === 1 && layout.width * k > el.clientWidth - 16) {
+        const point = layout.positions.get(waitingNodes[0]);
+        if (point) {
+          x = el.clientWidth / 2 - (point.x + NODE_W / 2) * k;
+          y = Math.min(y, 28 - point.y * k + 70);
+          x = Math.min(8, x);
+        }
+      }
       setView({ k, x, y });
     };
+    // Focus once when dormant bots first appear (e.g. live events arrive after load), unless the viewer panned/zoomed.
+    const waitingIds = state.agents.filter((a) => a.state === "waiting").map((a) => a.id + "@" + a.nodeId).join(",");
+    if (fitted.current && waitingIds && focusKey.current !== waitingIds && !interacted.current && el.clientHeight > 40) {
+      focusKey.current = waitingIds;
+      fit();
+    }
+    if (!waitingIds) focusKey.current = null;
     if (!fitted.current && el.clientHeight > 40) {
       fit();
       fitted.current = true;
+      const waitingIds = state.agents.filter((a) => a.state === "waiting").map((a) => a.id + "@" + a.nodeId).join(",");
+      if (waitingIds) focusKey.current = waitingIds;
     }
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = el.getBoundingClientRect();
       const mx = event.clientX - rect.left;
       const my = event.clientY - rect.top;
+      interacted.current = true;
       const current = viewRef.current;
       const nextK = Math.min(1.8, Math.max(0.4, current.k * (event.deltaY > 0 ? 0.88 : 1.14)));
       const wx = (mx - current.x) / current.k;
@@ -178,7 +223,7 @@ export function GraphCanvas({
       el.removeEventListener("wheel", onWheel);
       observer.disconnect();
     };
-  }, [layout.width, layout.height]);
+  }, [layout.width, layout.height, state.agents]);
 
   const visibleIds = new Set(visibleNodes.map((node) => node.id));
 
@@ -188,6 +233,7 @@ export function GraphCanvas({
       className="canvas-wrap"
       onPointerDown={(event) => {
         if ((event.target as HTMLElement).closest(".node")) return;
+        interacted.current = true;
         drag.current = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y };
         (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
       }}
@@ -273,17 +319,34 @@ export function GraphCanvas({
           const pose = poses.current.get(agent.id);
           if (!def || !pose) return null;
           const node = agent.nodeId ? state.nodes.find((item) => item.id === agent.nodeId) : undefined;
-          const pill = botPill(agent.working, agent.action, node);
+          const mates = state.agents.filter((other) => other.nodeId === agent.nodeId);
+          const mateIndex = Math.max(0, mates.findIndex((other) => other.id === agent.id));
+          // Several bots parked on one node: stack each dormant pill on its own row just below the node,
+          // so the pills never cover the node above, the bots, or run off the left edge.
+          const stagger = mates.length > 1 && mates.every((other) => other.state === "waiting");
+          // Pick the side of the node with no neighbouring node on the same row for the stacked pills.
+          const anchor = node ? layout.positions.get(node.id) : undefined;
+          const rowMates = anchor ? state.nodes.filter((other) => other.id !== node!.id && Math.abs((layout.positions.get(other.id)?.y ?? -9999) - anchor.y) < 4) : [];
+          const rightBlocked = Boolean(anchor) && rowMates.some((other) => (layout.positions.get(other.id)?.x ?? 0) > anchor!.x);
+          const leftBlocked = !anchor || anchor.x < NODE_W || rowMates.some((other) => (layout.positions.get(other.id)?.x ?? 0) < anchor!.x);
+          const pillSide: "right" | "left" | "below" = !rightBlocked ? "right" : !leftBlocked ? "left" : "below";
+          const waiting = agent.state === "waiting";
+          const elapsed = sinceLabel(agent.stateSince, nowIso);
+          const pill = waiting ? waitingPill(agent, elapsed) : botPill(agent.working, agent.action, node);
+          const title = waiting
+            ? def.name + ": dormant, waiting on " + (agent.waitingOn || "an external trigger") + (agent.taskLabel ? ". Next: " + agent.taskLabel : "") + (agent.stateSince ? ". Waiting since " + agent.stateSince : "")
+            : pill;
           return (
-            <div key={agent.id} className={`bot ${agent.working ? "working" : ""}`} style={{ left: pose.x, top: pose.y }}>
+            <div key={agent.id} className={`bot ${agent.working ? "working" : ""} ${waiting ? "waiting" : ""}`} data-mode={mode} style={{ left: pose.x, top: pose.y }}>
               <div
-                className={`action-pill ${agent.working ? "active" : "idle"}`}
-                style={agent.working ? { borderColor: def.color } : undefined}
-                title={pill}
+                className={`action-pill ${waiting ? "waiting" : agent.working ? "active" : "idle"}`}
+                style={waiting && stagger ? (pillSide === "below" ? { top: 192 + mateIndex * 21, left: 0, transform: "none" } : pillSide === "right" ? { top: 4 + mateIndex * 21, left: 34, transform: "none" } : { top: 4 + mateIndex * 21, left: "auto", right: 34, transform: "none" }) : agent.working && !waiting ? { borderColor: def.color } : undefined}
+                title={title}
               >
+                {waiting ? <span className="wait-dot" aria-hidden /> : null}
                 {pill}
               </div>
-              <BotMark color={def.color} working={agent.working} />
+              <BotMark color={def.color} working={agent.working && !waiting} waiting={waiting} />
               <div className="bot-name" style={{ color: def.color }}>{def.name}</div>
             </div>
           );

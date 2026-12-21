@@ -4,6 +4,8 @@ export const NODE_W = 248;
 export const NODE_H = 138;
 
 const LANES: ProjectId[] = ["ops", "ballotsight", "claimcheck"];
+/** Vertical gap between node rows; leaves room for stacked dormant-bot pills under a node. */
+export const ROW_GAP = 64;
 
 export interface Point {
   x: number;
@@ -23,12 +25,12 @@ export function layoutNodes(nodes: GraphNode[]): {
     const group = nodes.filter((node) => node.project === project).sort((a, b) => a.order - b.order);
     const rows = Math.max(1, Math.ceil(Math.max(group.length, 1) / 4));
     const y = cursorY;
-    const laneHeight = Math.max(280, rows * (NODE_H + 28) + 78);
+    const laneHeight = Math.max(280, rows * (NODE_H + ROW_GAP) + 78);
     group.forEach((node, index) => {
       const col = index % 4;
       const row = Math.floor(index / 4);
       const x = 46 + col * (NODE_W + 42);
-      const ny = y + 72 + row * (NODE_H + 22);
+      const ny = y + 72 + row * (NODE_H + ROW_GAP);
       positions.set(node.id, { x, y: ny });
       width = Math.max(width, x + NODE_W + 70);
     });
